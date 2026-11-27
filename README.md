@@ -1,5 +1,7 @@
 # 光尘 MiniAgent
 
+> 代码仓库：<https://github.com/Arlood/guangchen>
+
 一个**从零实现**的最小可用 Agent Runtime：不依赖 LangGraph、OpenHands、OpenClaw 等 Agent 框架，核心循环、协议解析、工具注册、会话隔离、上下文压缩、HTTP API 和 Web UI 均为自研。运行时仅使用 Python 标准库。
 
 支持直接回答、工具调用、多轮追问、独立 session、跨会话持久化、最大轮次、基础异常处理、工具 trace 和自动化测试。
@@ -393,16 +395,13 @@ python -m unittest discover -s tests -v
 
 ---
 
-## 7. 提交代码到 GitHub
+## 7. 代码仓库
 
-当前目录已初始化为本地 Git 仓库。将下面的 `<your-account>/<repo>` 替换为你的 GitHub 仓库，然后推送：
+已推送至 GitHub：
 
-```bash
-git remote add origin https://github.com/<your-account>/<repo>.git
-git push -u origin main
-```
+**<https://github.com/Arlood/guangchen>**
 
-不要提交 `.env`、`data/` 或任何 Key。
+本地提交为 `main` 分支，远端跟踪 `origin/main`。仓库不会提交 `.env`、`data/` 或任何 Key。
 
 ---
 

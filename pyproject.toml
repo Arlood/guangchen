@@ -12,6 +12,10 @@ license = { text = "MIT" }
 authors = [{ name = "MiniAgent" }]
 dependencies = []
 
+[project.urls]
+Homepage = "https://github.com/Arlood/guangchen"
+Repository = "https://github.com/Arlood/guangchen"
+
 [project.scripts]
 miniagent = "agent.cli:main"
 

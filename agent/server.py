@@ -1,4 +1,31 @@
-"""Dependency-free HTTP API and static web UI."""
+"""零依赖 HTTP API 与静态 Web UI。
+
+教学导读
+========
+这里用 Python 标准库的 ``http.server`` 实现一个最小 Web 服务：
+
+* ``AgentHTTPServer`` 继承 ``ThreadingHTTPServer``，每个请求一个线程；
+* ``AgentRequestHandler`` 处理 GET/POST/PATCH/DELETE；
+* API 返回 JSON，前端由 ``agent/web/`` 下的静态文件提供；
+* 所有异常都转换成结构化 JSON，浏览器不会看到 Python traceback。
+
+为什么不用 Flask/FastAPI？
+本项目要求“从零实现”，标准库足够展示路由、JSON 解析、错误码和
+静态文件服务；生产项目再用成熟框架替换。
+
+路由概览
+--------
+GET    /api/health
+GET    /api/tools
+GET    /api/sessions
+POST   /api/sessions
+GET    /api/sessions/<id>
+PATCH  /api/sessions/<id>
+DELETE /api/sessions/<id>
+POST   /api/sessions/<id>/messages
+GET    /api/sessions/<id>/todos
+GET    /api/sessions/<id>/export
+"""
 
 from __future__ import annotations
 
@@ -21,6 +48,8 @@ _STATIC_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 
 class AgentHTTPServer(ThreadingHTTPServer):
+    """把应用实例挂到 server 上，供每个 request handler 访问。"""
+
     daemon_threads = True
     allow_reuse_address = True
 
@@ -30,6 +59,13 @@ class AgentHTTPServer(ThreadingHTTPServer):
 
 
 class AgentRequestHandler(BaseHTTPRequestHandler):
+    """单次 HTTP 请求处理器。
+
+    每个方法签名由 BaseHTTPRequestHandler 约定（do_GET/do_POST...）。
+    这里路由是手写的 if/elif，清晰展示 URL -> 方法 的映射；路由数量少时
+    比引入框架更直观。
+    """
+
     protocol_version = "HTTP/1.1"
     server_version = "MiniAgent/0.1"
 
@@ -40,6 +76,8 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------------ verbs
 
     def do_GET(self) -> None:  # noqa: N802
+        # 去掉 query string，把 /api/sessions/<id> 拆成 ["api","sessions",id]。
+        # 先 split 再 unquote，避免 %2F 被解码成路径分隔符后改变路由结构。
         parsed = urlparse(self.path)
         parts = [unquote(part) for part in parsed.path.split("/") if part]
         try:
@@ -103,6 +141,11 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
                 text = payload.get("text") if isinstance(payload, dict) else None
                 if not isinstance(text, str):
                     raise AgentError("请求体必须包含字符串字段 text")
+
+                # 这是 Agent 的唯一“对话入口”：把文本交给 Runtime，
+                # 拿回本轮结果 + 更新后的完整 session。
+                # 注意即使 run.ok=False，HTTP 仍是 200；这是“已成功处理的
+                # 业务失败”，前端需要展示错误卡，而不是当成网络错误。
                 result, data = self.app.run(parts[2], text)
                 self._json(
                     HTTPStatus.OK,
@@ -161,6 +204,14 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
     # ---------------------------------------------------------------- helpers
 
     def _read_json(self, *, allow_empty: bool = False) -> dict[str, Any]:
+        """读取并校验请求体，限制大小和类型。
+
+        标准库不会自动帮我们解析 JSON，也不会限制 body 大小。这里显式：
+        * 读取 Content-Length；
+        * 拒绝负数/超大/缺少 body；
+        * 只接受 UTF-8 JSON 对象。
+        """
+
         raw_length = self.headers.get("Content-Length", "0")
         try:
             length = int(raw_length)
@@ -172,6 +223,7 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
             if allow_empty:
                 return {}
             raise AgentError("请求体不能为空")
+
         raw = self.rfile.read(length)
         try:
             payload = json.loads(raw.decode("utf-8"))
@@ -182,6 +234,12 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
         return payload
 
     def _serve_static(self, name: str) -> None:
+        """安全地提供 agent/web 下的静态文件。
+
+        双重保护：文件名白名单正则 + resolve 后 relative_to，确保
+        ``/static/../agent/server.py`` 之类的路径无法读取源码。
+        """
+
         if not _STATIC_RE.fullmatch(name):
             self._not_found()
             return
@@ -202,6 +260,8 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
         self._send(HTTPStatus.OK, data, content_type, {"Cache-Control": "no-cache"})
 
     def _json(self, status: int, payload: dict[str, Any]) -> None:
+        """统一 JSON 响应；API 数据不允许浏览器缓存。"""
+
         body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
         self._send(
             status,
@@ -211,6 +271,8 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
         )
 
     def _error(self, exc: AgentError) -> None:
+        """把业务异常映射成对应 HTTP 状态码 + 结构化错误体。"""
+
         status = int(getattr(exc, "http_status", 400))
         self._json(status, {"ok": False, "error": exc.to_dict()})
 
@@ -227,6 +289,14 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
         content_type: str,
         extra_headers: dict[str, str] | None = None,
     ) -> None:
+        """写出响应头和 body。
+
+        安全头说明：
+        * nosniff：禁止浏览器猜测 MIME，降低脚本注入风险；
+        * CSP：只允许加载本站脚本，禁止 inline script / 外部资源；
+        * no-referrer：跨站跳转不携带来源 URL。
+        """
+
         self.send_response(int(status))
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -256,10 +326,14 @@ def create_server(
     host: str = "127.0.0.1",
     port: int = 8000,
 ) -> AgentHTTPServer:
+    """工厂函数：测试可以传 port=0，让操作系统分配随机空闲端口。"""
+
     return AgentHTTPServer((host, port), app)
 
 
 def serve(config: Config) -> None:
+    """启动 Web 服务，阻塞直到 Ctrl+C。"""
+
     app = AgentApplication(config)
     server = create_server(app, config.host, config.port)
     host, port = server.server_address[0], server.server_address[1]

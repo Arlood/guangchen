@@ -1,4 +1,16 @@
-"""Command-line interface for MiniAgent."""
+"""MiniAgent 命令行界面。
+
+教学导读
+========
+CLI 与 Web 服务共用同一个 ``AgentApplication`` 和 Runtime，因此行为
+一致。CLI 主要用于：
+
+* 不想开浏览器时快速测试；
+* 在服务器上排查模型/工具问题；
+* 演示多 session 切换和 trace。
+
+命令解析用标准库 argparse；交互循环用 input()，不引入 curses/Textual。
+"""
 
 from __future__ import annotations
 
@@ -47,8 +59,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """CLI 总入口：根据 subcommand 分派。"""
+
     args = build_parser().parse_args(argv)
     config = Config.load()
+
+    # server 子命令直接启动 Web 服务，不需要先构造交互 App。
     if args.command == "server":
         if args.host:
             config.host = args.host
@@ -59,6 +75,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         serve(config)
         return 0
 
+    # 其余命令都需要完整应用（会话/工具/模型）。
     try:
         app = AgentApplication(config)
     except Exception as exc:  # noqa: BLE001
@@ -111,6 +128,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _chat(app: AgentApplication, *, session_id: str | None = None) -> int:
+    """交互式对话循环；``/`` 开头的是本地命令，不发给模型。"""
+
     print(_BANNER)
     if session_id:
         try:

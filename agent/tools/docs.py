@@ -1,4 +1,17 @@
-"""Read-only access to a whitelisted local docs directory."""
+"""只读访问白名单内的本地知识库文档。
+
+教学导读
+========
+文件读取是 Agent 的高危工具。如果直接 ``open(user_path)``，模型可以读到
+``/etc/passwd``、项目源码或密钥文件。本工具采用三重限制：
+
+1. 路径必须解析到 ``knowledge_dir`` 之内；
+2. 只允许 .md/.txt/.rst/.json 等文本后缀；
+3. 单次读取有字符上限，避免把巨型文件塞进 context。
+
+关键安全点是 ``Path.resolve()`` + ``relative_to()``：前者消除 ``..`` 和
+符号链接，后者确认最终路径仍在根目录内。
+"""
 
 from __future__ import annotations
 
@@ -12,8 +25,14 @@ _ALLOWED_SUFFIXES = {".md", ".txt", ".rst", ".json"}
 
 
 def _resolve(context: ToolContext, relative: str) -> Path:
+    """把用户提供的相对路径安全地解析成知识库内的真实文件路径。"""
+
+    # resolve() 会展开 ".."、"." 和符号链接，得到规范化的绝对路径。
     candidate = (context.knowledge_dir / relative).resolve()
     root = context.knowledge_dir.resolve()
+
+    # 如果最终路径不是 root 的子路径，说明发生越界，立即拒绝。
+    # 注意必须在 resolve 之后做，否则 "knowledge/../secret" 会绕过检查。
     try:
         candidate.relative_to(root)
     except ValueError as exc:

@@ -6,6 +6,8 @@
 
 支持直接回答、工具调用、多轮追问、独立 session、跨会话持久化、最大轮次、基础异常处理、工具 trace 和自动化测试。
 
+> **教学版代码**：核心 Python 文件均加入了详细中文注释，解释“为什么这样写”而不只是“这行做什么”。建议从 [docs/CODE_TOUR.md](docs/CODE_TOUR.md) 开始阅读。
+
 <p align="center">
   <img src="agent/web/favicon.svg" width="72" height="72" alt="MiniAgent">
 </p>
@@ -146,6 +148,7 @@ python -m unittest discover -s tests -v
 │   └── web/                # 无构建步骤的前端
 ├── knowledge/              # mock 搜索 / read_docs 的本地知识库
 ├── data/                   # 运行时数据（session、todo、日志，git 忽略）
+├── docs/CODE_TOUR.md       # 教学版代码导读（推荐从这里开始）
 ├── tests/                  # unittest 测试套件
 ├── AI_PROMPTS_AND_PROBLEMS.md
 ├── .env.example
@@ -384,7 +387,26 @@ python -m unittest discover -s tests -v
 
 ---
 
-## 6. AI Prompt 与问题解决记录
+## 6. 教学版代码导读
+
+如果是第一次读 Agent 代码，建议先看 [`docs/CODE_TOUR.md`](docs/CODE_TOUR.md)：
+
+- 先建立“Agent = 循环 + 工具”的心智模型；
+- 按顺序阅读 Runtime → Protocol → Tools → Context → Session；
+- 跟着一次请求的完整调用链，看数据如何流动；
+- 手把手新增一个 `clock` 工具；
+- 常见疑问、练习和术语表。
+
+核心模块内也加入了大量中文注释，包括：
+
+- 为什么工具结果要以 `TOOL_RESULT` 数据消息回传；
+- 为什么压缩必须按完整用户轮次分组；
+- 为什么当前轮永远不能压缩；
+- 为什么 `os.replace` 能避免半个 JSON；
+- 为什么前端禁用 `innerHTML`；
+- 为什么 API Key 不会进入日志和 session。
+
+## 7. AI Prompt 与问题解决记录
 
 见 [`AI_PROMPTS_AND_PROBLEMS.md`](AI_PROMPTS_AND_PROBLEMS.md)。里面记录了：
 
@@ -395,7 +417,7 @@ python -m unittest discover -s tests -v
 
 ---
 
-## 7. 代码仓库
+## 8. 代码仓库
 
 已推送至 GitHub：
 

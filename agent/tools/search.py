@@ -1,7 +1,15 @@
-"""A deterministic, mock search engine over the local knowledge base.
+"""基于本地知识库的确定性 mock 搜索引擎。
 
-The tool is intentionally offline: it demonstrates retrieval / citation shape
-without adding an external search API or another secret.
+教学导读
+========
+真正的 Web 搜索需要外部 API 和密钥，不适合最小项目。这里用本地
+``knowledge/*.md`` 模拟“检索 -> 返回标题/摘要/path”的形状：
+
+* 搜索：返回排序后的文档摘要；
+* 阅读：模型再调用 read_docs 按 path 读全文。
+
+这是最朴素的 RAG（Retrieval-Augmented Generation）前半段。它没有
+embedding，只做关键词/中文二元组打分，优点是离线、可测试、可解释。
 """
 
 from __future__ import annotations
@@ -20,6 +28,12 @@ _ALLOWED_SUFFIXES = {".md", ".txt", ".rst"}
 
 
 def _read_corpus(root: Path) -> list[dict[str, Any]]:
+    """扫描知识库目录，读入受支持的文本文件。
+
+    为了演示环境的稳定性，跳过超大文件（>512KB）和无法解码的文件；
+    搜索是“尽力而为”，不应该因为某篇坏文档而完全不可用。
+    """
+
     if not root.is_dir():
         return []
     docs: list[dict[str, Any]] = []
@@ -50,6 +64,13 @@ def _read_corpus(root: Path) -> list[dict[str, Any]]:
 
 
 def _terms(query: str) -> list[str]:
+    """把查询拆成检索词。
+
+    英文按词；中文没有空格，用“二元组”近似分词：
+    ``上下文记忆`` -> 上下/下文/文记/记忆。这样即使没有分词库，也能
+    匹配大部分中文短语。整句仍然保留，用于精确短语加分。
+    """
+
     lowered = query.casefold().strip()
     terms: set[str] = set()
     for word in _ASCII_WORD.findall(lowered):
@@ -59,12 +80,13 @@ def _terms(query: str) -> list[str]:
             terms.add(chunk)
         else:
             terms.update(chunk[i : i + 2] for i in range(len(chunk) - 1))
-    # The whole query is still useful for an exact phrase bonus.
     terms.add(lowered)
     return sorted((term for term in terms if term), key=len, reverse=True)
 
 
 def _snippet(text: str, needle: str, width: int = 180) -> str:
+    """截取命中词附近的文本，前后加省略号。"""
+
     index = text.casefold().find(needle.casefold())
     if index < 0:
         return text[:width].strip()
@@ -83,15 +105,21 @@ def search_docs(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         raise ToolExecutionError("知识库为空，请先在 knowledge/ 目录放入 .md 文档")
     terms = _terms(query)
     scored: list[tuple[float, dict[str, Any]]] = []
+
     for doc in docs:
         title = doc["title"].casefold()
         body = doc["text"].casefold()
         score = 0.0
         matched = 0
+
+        # 整句命中权重最高：说明查询短语直接出现在标题/正文里。
         if query.casefold() in title:
             score += 12
         if query.casefold() in body:
             score += 6
+
+        # 单词/二元组命中；标题命中额外加权，正文出现次数封顶，
+        # 防止一个词重复 100 次把排序拉爆。
         for term in terms:
             in_title = term in title
             count = body.count(term)
@@ -102,8 +130,11 @@ def search_docs(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
                 score += min(count, 4) * 0.8
         if matched:
             score += 1
+
         if score > 0:
             scored.append((score, doc))
+
+    # 分数降序；同分时按路径稳定排序，保证测试可重复。
     scored.sort(key=lambda item: (-item[0], item[1]["path"]))
     results = []
     for score, doc in scored[:top_k]:

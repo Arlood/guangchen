@@ -1,3 +1,5 @@
+"""工具契约测试：安全、Schema、隔离、持久化和 mock 行为。"""
+
 from __future__ import annotations
 
 import unittest

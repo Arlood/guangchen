@@ -1,8 +1,20 @@
-"""Environment-backed configuration.
+"""从环境变量（以及 git-ignored 的 ``.env``）读取配置。
 
-Secrets are read from the environment (or a git-ignored ``.env`` file).  They
-are never stored on the :class:`Config` object in a form that is serialised to
-the browser, logs, or session files.
+教学导读
+========
+配置分两类：
+
+* **可公开配置**：模型名、超时、上下文预算、端口；
+* **秘密**：API Key。
+
+本模块的原则是“环境变量优先，.env 只作为本地开发便利”。Key 只存在于
+``Config.api_key`` 和 HTTP Authorization header 中，不会进入
+``public_dict``，也不会被 session/trace 序列化。
+
+为什么不把配置写死在代码里？
+1. 密钥泄漏风险；
+2. 同一份代码要部署到不同环境；
+3. 测试可以注入临时目录/假模型。
 """
 
 from __future__ import annotations
@@ -16,11 +28,12 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _load_dotenv(path: Path) -> None:
-    """Load a tiny, dependency-free subset of dotenv syntax.
+    """加载一个极小的 dotenv 子集，不引入第三方依赖。
 
-    Existing environment variables always win.  We deliberately do not support
-    command substitution or interpolation: a config file must stay data, not
-    code.
+    支持 ``KEY=VALUE``、``export KEY=VALUE``、单双引号；
+    不支持命令替换/变量插值——配置文件只能是数据，不能变成代码。
+
+    已存在的环境变量优先，方便生产环境覆盖 .env。
     """
 
     if not path.is_file():
@@ -46,10 +59,14 @@ def _load_dotenv(path: Path) -> None:
 
 
 def _env(name: str, default: str = "") -> str:
+    """读取字符串环境变量并去掉首尾空白。"""
+
     return os.environ.get(name, default).strip()
 
 
 def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
+    """读取整数配置，非法值回退默认值，并夹在 [minimum, maximum] 内。"""
+
     raw = _env(name)
     if not raw:
         return default
@@ -61,6 +78,8 @@ def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
 
 
 def _env_float(name: str, default: float, minimum: float, maximum: float) -> float:
+    """读取浮点配置；不信任环境变量，始终做范围保护。"""
+
     raw = _env(name)
     if not raw:
         return default
@@ -101,7 +120,12 @@ class Config:
 
     @classmethod
     def load(cls, env_file: Path | None = None) -> "Config":
-        """Build config from ``.env`` plus process environment."""
+        """从 ``.env`` + 进程环境构造配置。
+
+        读取顺序：先加载 .env（不覆盖已存在的环境变量），再逐项读取。
+        所有数值都经范围夹取，避免 AGENT_MAX_STEPS=999999 之类的配置
+        把服务拖死。
+        """
 
         path = env_file if env_file is not None else PROJECT_ROOT / ".env"
         _load_dotenv(path)
@@ -135,6 +159,8 @@ class Config:
         )
 
     def ensure_directories(self) -> None:
+        """确保运行时目录存在；幂等，可重复调用。"""
+
         for path in (
             self.data_dir,
             self.data_dir / "sessions",
@@ -145,12 +171,14 @@ class Config:
 
     @property
     def llm_configured(self) -> bool:
+        """是否具备调用模型的最小条件（Mock 模式视为已配置）。"""
+
         if self.llm_provider == "mock":
             return True
         return bool(self.base_url and self.model and self.api_key)
 
     def public_dict(self) -> dict:
-        """Safe-to-send configuration summary (never includes the key)."""
+        """可安全发送给浏览器的配置摘要：绝不包含 API Key。"""
 
         return {
             "provider": self.llm_provider,

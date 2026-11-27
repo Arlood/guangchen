@@ -1,4 +1,19 @@
-"""Typed errors used at the API and agent boundaries."""
+"""各层共享的类型化异常。
+
+教学导读
+========
+为什么不用一个通用 Exception？
+因为不同错误需要不同的 HTTP 状态和不同的处理策略：
+
+* ``ConfigError``（503）：缺 Key/配置错误，不是用户输入问题；
+* ``LLMError``（502）：上游模型失败，可重试；
+* ``ProtocolError``（422）：模型输出格式错误，可让模型改正；
+* ``SessionNotFound``（404）/``InvalidSession``（400）：会话问题；
+* ``ToolError`` 及其子类：工具参数/执行问题，回传给模型而非崩溃。
+
+每个异常带 ``code`` 和 ``http_status``，HTTP 层可以直接映射，不用写
+一长串 isinstance 判断。
+"""
 
 from __future__ import annotations
 

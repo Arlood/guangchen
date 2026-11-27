@@ -1,3 +1,10 @@
+"""Runtime 主循环的端到端行为测试。
+
+所有模型输出都由 ScriptedLLM 预先排队，因此可以精确模拟：
+直接回答、工具调用、追问、格式错误、上游失败和达到最大步数。
+这些测试也是理解 Runtime 状态机的最好入口。
+"""
+
 from __future__ import annotations
 
 import json

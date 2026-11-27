@@ -1,3 +1,8 @@
+"""HTTP API 与静态资源测试（真实启动一个随机端口的本地服务）。
+
+使用 EchoLLM 避免网络/Key，重点验证路由、状态码、错误结构和会话隔离。
+"""
+
 from __future__ import annotations
 
 import json

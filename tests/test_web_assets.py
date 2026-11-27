@@ -1,3 +1,5 @@
+"""静态前端一致性测试：文件存在、DOM id 对齐、无 innerHTML、无假 Key。"""
+
 from __future__ import annotations
 
 import re
@@ -53,7 +55,11 @@ class WebAssetTests(unittest.TestCase):
         self.assertEqual(missing, set())
 
     def test_js_avoids_innerhtml_and_uses_dom_text(self) -> None:
-        self.assertNotIn("innerHTML", self.js)
+        # 教学注释里会提到 innerHTML 这个词，因此先去掉注释，再检查真正
+        # 可执行代码中没有使用 innerHTML。
+        without_comments = re.sub(r"/\*.*?\*/", "", self.js, flags=re.DOTALL)
+        without_comments = re.sub(r"//[^\n]*", "", without_comments)
+        self.assertNotIn("innerHTML", without_comments)
         self.assertIn("textContent", self.js)
         self.assertIn("createElement", self.js)
 

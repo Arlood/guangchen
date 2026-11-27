@@ -1,3 +1,5 @@
+"""SessionStore 的隔离、原子写入、ID 校验与并发锁测试。"""
+
 from __future__ import annotations
 
 import json

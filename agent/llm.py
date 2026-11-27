@@ -1,8 +1,19 @@
-"""Chat model adapters.
+"""聊天模型适配层：OpenAI 兼容 HTTP 客户端 + 离线 Mock。
 
-Only the standard library is used: the OpenAI-compatible endpoint is called via
-``urllib``.  A deterministic mock model is included solely for offline UI smoke
-tests; it is not an LLM and is labelled as such in the interface.
+教学导读
+========
+Agent 不应该绑定某一家模型 SDK。本文件定义了最小接口 ``ChatModel``：
+只要一个对象有 ``name`` 和 ``complete(messages) -> LLMResponse``，就能
+被 Runtime 使用。
+
+* ``OpenAICompatibleClient``：真正请求 ``/chat/completions``，只依赖
+  Python 标准库 ``urllib``，方便看清 HTTP 细节；
+* ``MockChatModel``：规则匹配的离线替身，仅用于没 Key 时演示 UI 和
+  工具循环，**不是 LLM**。
+
+为什么不用 ``requests`` 或 openai SDK？
+为了零第三方依赖，也为了教学时能直接看到鉴权头、请求体、状态码、
+重试和响应解析的每一步。生产项目当然可以替换成官方 SDK。
 """
 
 from __future__ import annotations
@@ -22,6 +33,11 @@ from .errors import ConfigError, LLMError
 
 @dataclass(slots=True)
 class LLMResponse:
+    """一次模型调用的统一结果，Runtime 只依赖这个结构。
+
+    ``usage`` 保留供应商返回的 token 统计，trace 会记录它，方便算成本。
+    """
+
     content: str
     model: str
     usage: dict[str, Any] = field(default_factory=dict)
@@ -30,12 +46,27 @@ class LLMResponse:
 
 
 class ChatModel(Protocol):
+    """鸭子类型接口：测试可以用脚本模型替换真实客户端。
+
+    不需要继承某个基类；只要实现 name 和 complete 即可。这就是依赖注入
+    在 Python 中的轻量用法。
+    """
+
     name: str
 
     def complete(self, messages: list[dict[str, Any]]) -> LLMResponse: ...
 
 
 class OpenAICompatibleClient:
+    """调用任意兼容 OpenAI Chat Completions 的服务。
+
+    典型配置：
+    * base_url = ``https://api.openai.com/v1``
+    * endpoint = ``.../v1/chat/completions``
+
+    密钥只放在 Authorization 请求头里，不进入 body、不写日志。
+    """
+
     def __init__(self, config: Config) -> None:
         self.base_url = config.base_url.rstrip("/")
         self.api_key = config.api_key
@@ -48,6 +79,8 @@ class OpenAICompatibleClient:
 
     @property
     def endpoint(self) -> str:
+        """允许 base_url 已经带 /chat/completions，避免重复拼接。"""
+
         if self.base_url.endswith("/chat/completions"):
             return self.base_url
         return f"{self.base_url}/chat/completions"
@@ -64,12 +97,23 @@ class OpenAICompatibleClient:
             )
 
     def _redact(self, text: str) -> str:
+        """如果上游错误消息意外回显了 Key，替换成 [redacted]。"""
+
         if self.api_key and self.api_key in text:
             return text.replace(self.api_key, "[redacted]")
         return text
 
     def complete(self, messages: list[dict[str, Any]]) -> LLMResponse:
+        """发送一次 Chat Completions 请求（含有限重试）。
+
+        重试策略：
+        * 401/403/404 等确定性错误不重试，立即返回可读错误；
+        * 408/409/429/5xx 和网络错误可重试；
+        * 指数退避 0.4s、0.8s、1.6s…，封顶 3 秒。
+        """
+
         self._check_config()
+
         payload = {
             "model": self.model,
             "messages": messages,
@@ -79,13 +123,16 @@ class OpenAICompatibleClient:
         }
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = {
+            # 唯一出现 Key 的地方。日志/trace/异常都不会记录这个 header。
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
             "Accept": "application/json",
             "User-Agent": "guangchen-miniagent/0.1",
         }
+
         attempts = self.retries + 1
         last_error: LLMError | None = None
+
         for attempt in range(attempts):
             started = time.perf_counter()
             request = urllib.request.Request(
@@ -93,13 +140,18 @@ class OpenAICompatibleClient:
             )
             try:
                 with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                    # 多读 1 字节用于判断是否超过 5MB，防止异常服务返回
+                    # 巨量数据把内存打爆。
                     raw = response.read(5_000_001)
                 if len(raw) > 5_000_000:
                     raise LLMError("LLM 响应过大")
+
                 data = self._decode_response(raw)
                 elapsed = round((time.perf_counter() - started) * 1000, 2)
                 return self._to_response(data, elapsed)
             except urllib.error.HTTPError as exc:
+                # HTTPError 是服务器明确返回了 4xx/5xx；读取其 body 中的
+                # error.message，转换成可操作的中文提示。
                 detail = self._redact(self._read_http_error(exc))
                 status = exc.code
                 message = self._http_message(status, detail)
@@ -110,16 +162,21 @@ class OpenAICompatibleClient:
                     details={"status": status},
                 )
             except (urllib.error.URLError, TimeoutError, socket.timeout) as exc:
+                # 连接失败/超时属于瞬时问题，可以重试。
                 reason = self._redact(str(getattr(exc, "reason", exc)))
                 last_error = LLMError(
                     f"无法连接 LLM 服务：{reason}",
                     retryable=True,
                 )
             except LLMError as exc:
+                # 响应解析错误：若是明确标记为可重试的才重试，
+                # 否则立即上抛，避免浪费配额。
                 last_error = exc
                 if not exc.retryable:
                     raise
+
             if attempt + 1 < attempts and last_error and last_error.retryable:
+                # 指数退避：给上游恢复时间，也避免连续打爆限流。
                 time.sleep(min(3.0, 0.4 * (2**attempt)))
                 continue
             break
@@ -127,6 +184,8 @@ class OpenAICompatibleClient:
 
     @staticmethod
     def _decode_response(raw: bytes) -> dict[str, Any]:
+        """解码 HTTP body，并给出比 JSONDecodeError 更可操作的提示。"""
+
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError as exc:
@@ -134,6 +193,7 @@ class OpenAICompatibleClient:
         try:
             data = json.loads(text)
         except json.JSONDecodeError as exc:
+            # 常见原因：BASE_URL 填成了网页地址，而不是 /v1 接口。
             raise LLMError("LLM 返回的不是合法 JSON（接口地址可能不正确）") from exc
         if not isinstance(data, dict):
             raise LLMError("LLM 响应格式不合法")
@@ -158,6 +218,8 @@ class OpenAICompatibleClient:
 
     @staticmethod
     def _http_message(status: int, detail: str) -> str:
+        """把 HTTP 状态码翻译成用户能采取行动的提示。"""
+
         prefix = {
             401: "LLM 鉴权失败，请检查 AGENT_LLM_API_KEY",
             403: "LLM 拒绝访问，请检查 Key 权限",
@@ -167,6 +229,14 @@ class OpenAICompatibleClient:
         return f"{prefix}：{detail}" if detail else prefix
 
     def _to_response(self, data: dict[str, Any], elapsed: float) -> LLMResponse:
+        """从 OpenAI 兼容响应中取出 content。
+
+        这里只依赖最小响应形状：
+            {"choices":[{"message":{"content":"..."},"finish_reason":"stop"}],
+             "usage": {...}, "model": "..."}
+        任何缺失都转成 LLMError，而不是 KeyError。
+        """
+
         choices = data.get("choices")
         if not isinstance(choices, list) or not choices:
             raise LLMError("LLM 响应缺少 choices")
@@ -174,11 +244,13 @@ class OpenAICompatibleClient:
         message = first.get("message") if isinstance(first, dict) else None
         if not isinstance(message, dict):
             raise LLMError("LLM 响应缺少 message")
+
         content = self._content_text(message.get("content"))
         if not content.strip():
             if message.get("tool_calls"):
                 raise LLMError("模型返回了原生 tool_calls，但本项目要求 JSON 文本协议")
             raise LLMError("LLM 返回了空内容")
+
         usage = data.get("usage")
         if not isinstance(usage, dict):
             usage = {}
@@ -193,6 +265,8 @@ class OpenAICompatibleClient:
 
     @staticmethod
     def _content_text(content: Any) -> str:
+        """兼容 content 为字符串或“内容分段数组”的供应商。"""
+
         if isinstance(content, str):
             return content
         if isinstance(content, list):
@@ -218,10 +292,14 @@ _CITY_NAMES = [
 
 
 class MockChatModel:
-    """Deterministic rule-based double for demos/tests without an API key.
+    """规则匹配的“假模型”，只用于无 Key 演示。
 
-    It is intentionally simple and is never presented as a real language model.
-    Automated tests use scripted models instead of relying on these heuristics.
+    它不是 AI，也不参与自动测试的语义判断；自动化测试使用 tests/support.py
+    里的 ScriptedLLM，按剧本返回固定 JSON。这里的规则只是让 UI 在没有
+    Key 时也能演示“模型 -> 工具 -> 结果 -> 最终回答”的循环。
+
+    设计上故意简单：识别天气、待办、计算器、搜索等关键词并输出符合协议
+    的 JSON，绝不假装自己具备真正推理能力。
     """
 
     name = "mock-rules"
@@ -237,15 +315,20 @@ class MockChatModel:
         )
 
     def _next(self, messages: list[dict[str, Any]]) -> str:
+        # 从整段 messages 中恢复“本轮真实用户输入”和已发生的工具结果。
         prompt, tool_events = self._conversation_state(messages)
         wants_todo = any(word in prompt for word in ("待办", "记一下", "记下", "记录"))
         weather_events = [e for e in tool_events if e.get("tool") == "weather"]
         todo_events = [e for e in tool_events if e.get("tool") == "todo"]
 
+        # 已经有工具结果：演示“根据观察继续决策”。
         if tool_events:
             last = tool_events[-1]
             if last.get("ok") is False:
                 return self._final(f"工具调用失败：{last.get('error', {}).get('message', '未知错误')}")
+
+            # “查天气 + 记待办”需要连续两次工具调用：第一次天气完成后，
+            # 这里检测到用户还要待办，于是再调用 todo。
             if weather_events and wants_todo and not todo_events:
                 text = self._todo_text(prompt)
                 return self._call("todo", {"action": "add", "text": text})

@@ -1,3 +1,11 @@
+"""Context 压缩与组装的单元测试。
+
+重点验证三条不变量：
+1. 超预算才压缩；
+2. 当前轮永不压缩；
+3. 工具调用与结果永不被拆开。
+"""
+
 from __future__ import annotations
 
 import json

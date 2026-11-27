@@ -1,4 +1,15 @@
-"""Shared deterministic test doubles and temporary workspace helpers."""
+"""共享测试替身与临时目录工具。
+
+教学导读
+========
+Agent 测试最怕两件事：依赖真实模型、依赖网络。这里用两个假模型解决：
+
+* ``ScriptedLLM``：按队列依次返回预设 JSON，可精确测试多轮工具循环；
+* ``EchoLLM``：只返回最终答案，用于 API/UI 测试。
+
+所有测试都通过依赖注入把假模型传给 ``AgentApplication``，所以 Runtime
+本身完全不需要知道“这是测试”。
+"""
 
 from __future__ import annotations
 
@@ -65,7 +76,11 @@ def call(name: str, arguments: dict[str, Any] | None = None, thought: str = "调
 
 
 class ScriptedLLM:
-    """Returns queued responses and records every prompt it receives."""
+    """按剧本返回响应，并记录每次收到的 messages。
+
+    ``calls`` 是关键断言工具：测试可以检查第二次模型调用是否真的看到了
+    上一次的 TOOL_RESULT，而不是只检查最终回答。
+    """
 
     name = "scripted-test-model"
 
@@ -92,7 +107,7 @@ class ScriptedLLM:
 
 
 class EchoLLM:
-    """Final-answer-only model used by HTTP tests."""
+    """只返回 final 的假模型，用于 HTTP API / 前端相关测试。"""
 
     name = "echo-test-model"
 

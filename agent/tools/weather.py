@@ -1,8 +1,14 @@
-"""Deterministic mock weather tool.
+"""确定性的离线模拟天气工具。
 
-A real weather API would require another credential and network dependency.
-This mock is explicit in its output so the agent must not present it as live
-data.
+教学导读
+========
+真实天气 API 需要额外密钥和网络，不适合最小项目。这里用
+``sha256(city + date)`` 做种子生成稳定的温度/湿度/天气，同一输入永远
+得到同一结果，测试可以精确断言。
+
+最重要的设计不是“像真天气”，而是**诚实**：返回 ``is_mock=True`` 和
+``source="mock-weather"``，并要求模型向用户说明这是模拟数据。Agent 工具
+可以模拟，但不能假装自己查了实时数据。
 """
 
 from __future__ import annotations
@@ -14,6 +20,8 @@ from typing import Any
 from ..errors import ToolExecutionError
 from .base import ToolContext, ToolResult, ToolSpec
 
+# 每个城市给一个粗略气候区间 (最低温, 最高温, 降雨倾向)。
+# 这不是真实气象数据，只是让模拟结果有地区差异。
 _CITY_CLIMATE = {
     "北京": (12, 38, 0.28),
     "beijing": (12, 38, 0.28),
@@ -47,11 +55,17 @@ _ADVICE = {
 
 
 def _seed(city: str, day: str) -> int:
+    """用 SHA-256 生成稳定随机种子，保证同城同日结果可复现。"""
+
     digest = hashlib.sha256(f"{city.casefold()}|{day}".encode("utf-8")).hexdigest()
     return int(digest[:16], 16)
 
 
 def mock_weather(city: str, day: str | None = None) -> dict[str, Any]:
+    """生成一条确定性的模拟天气记录。"""
+
+    # 手工校验城市/日期，给出比 ValueError 更友好的工具错误。
+    city = city.strip()
     city = city.strip()
     if not city:
         raise ToolExecutionError("城市不能为空")
@@ -67,10 +81,14 @@ def mock_weather(city: str, day: str | None = None) -> dict[str, Any]:
     day_text = parsed_day.isoformat()
     seed = _seed(city, day_text)
     low, high, rain_bias = _CITY_CLIMATE.get(city.casefold(), (14, 30, 0.42))
+
+    # 用不同的“除法偏移”从同一个种子派生不同字段，避免所有值同步变化。
     span = max(1, high - low)
     temperature = low + seed % (span + 1)
     humidity = 35 + (seed // 11) % 55
     condition = _CONDITIONS[(seed // 7) % len(_CONDITIONS)]
+
+    # 湿度高时把晴天改成小雨，让结果看起来更连贯。
     if humidity / 100 > rain_bias and condition in {"晴", "多云"}:
         condition = "小雨"
     wind = 1 + (seed // 17) % 5

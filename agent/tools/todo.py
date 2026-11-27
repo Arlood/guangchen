@@ -1,8 +1,21 @@
-"""Session-scoped todo list persisted as JSON.
+"""按 session 隔离、持久化为 JSON 的待办工具。
 
-Isolation is enforced by using one file per ``session_id``.  The todo state is
-externalised rather than relying on the LLM to remember it, so it survives
-context compression, reloads and process restarts.
+教学导读
+========
+这是“工具管理外部状态”的最佳例子。待办不依赖 LLM 记忆，而是存在磁盘：
+
+* 每个 session 一个文件：``data/todos/<session_id>.json``；
+* 即使 context 被压缩、页面刷新、进程重启，待办仍存在；
+* 下次模型调用前，Runtime 会自动读取快照放进工作记忆。
+
+为什么用独立文件而不是全局列表？
+因为 window1 和 window2 可能属于同一个用户，但它们的待办必须互不影响。
+隔离键就是 ``session_id``，而不是用户账号。
+
+并发安全
+--------
+``TodoStore`` 内部有一把进程级 RLock。Runtime 已按 session 串行，但
+API 的“刷新待办”可能同时读，因此存储层再保护一次。
 """
 
 from __future__ import annotations
@@ -19,8 +32,8 @@ from typing import Any
 from ..errors import ToolExecutionError
 from .base import ToolContext, ToolResult, ToolSpec
 
+# 与 SessionStore 相同的 ID 白名单，防止通过 session_id 做路径穿越。
 _SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
-_VALID_STATUSES = {"pending", "done"}
 
 
 def _now() -> str:
@@ -28,21 +41,28 @@ def _now() -> str:
 
 
 class TodoStore:
-    """Small file-backed store; one JSON document per session."""
+    """每个 session 一个 JSON 文档的小型存储。"""
 
     def __init__(self, data_dir: Path) -> None:
         self.directory = Path(data_dir) / "todos"
+        # 保护同一个 TodoStore 实例的所有读写；当前应用只创建一个实例。
         self._lock = threading.RLock()
 
     def _path(self, session_id: str) -> Path:
+        """session_id -> 文件路径，先做安全校验。"""
+
         if not _SESSION_RE.fullmatch(session_id):
             raise ToolExecutionError("非法会话 ID，无法访问待办")
         return self.directory / f"{session_id}.json"
 
     def _empty(self) -> dict[str, Any]:
+        """新 session 的初始文档。next_id 用于生成稳定、可引用的编号。"""
+
         return {"version": 1, "next_id": 1, "items": []}
 
     def _load(self, session_id: str) -> dict[str, Any]:
+        """读取 JSON；文件不存在视为空清单，格式错误则报错。"""
+
         path = self._path(session_id)
         if not path.is_file():
             return self._empty()
@@ -52,10 +72,13 @@ class TodoStore:
             raise ToolExecutionError("待办数据损坏，无法读取") from exc
         if not isinstance(data, dict) or not isinstance(data.get("items"), list):
             raise ToolExecutionError("待办数据格式不合法")
+        # 兼容早期数据：没有 next_id 时补上。
         data.setdefault("next_id", 1)
         return data
 
     def _save(self, session_id: str, data: dict[str, Any]) -> None:
+        """原子写入，逻辑同 SessionStore.save。"""
+
         self.directory.mkdir(parents=True, exist_ok=True)
         path = self._path(session_id)
         temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
@@ -78,6 +101,8 @@ class TodoStore:
         return {"total": len(items), "pending": len(items) - done, "done": done}
 
     def snapshot(self, session_id: str) -> dict[str, Any]:
+        """只读快照，供 Runtime 工作记忆 / Web UI 使用。"""
+
         with self._lock:
             data = self._load(session_id)
         return {
@@ -86,9 +111,18 @@ class TodoStore:
         }
 
     def mutate(self, session_id: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """执行 add/list/complete/delete/clear。
+
+        重要细节：``list`` 是只读操作，绝不保存；否则带 status 过滤的
+        读取会把未过滤项从磁盘上“删掉”。这是一个已经修复的真实 bug，
+        见 AI_PROMPTS_AND_PROBLEMS.md。
+        """
+
         action = arguments.get("action")
         with self._lock:
             data = self._load(session_id)
+            # all_items 是磁盘上的完整清单；items 是本次返回的视图。
+            # 对 list 来说二者可能不同；对修改操作，二者始终是同一引用。
             all_items: list[dict[str, Any]] = data["items"]
             items: list[dict[str, Any]] = all_items
 
@@ -171,7 +205,16 @@ class TodoStore:
 
 
 def make_todo_tool(store: TodoStore) -> ToolSpec:
+    """用闭包把 TodoStore 注入 handler，同时返回可注册的 ToolSpec。
+
+    为什么用工厂函数？
+    ToolSpec 的 handler 只接收 (context, arguments)，不能额外传 store。
+    闭包把 store “记住”，这样每个应用实例可以有自己的数据目录，也方便
+    测试时注入临时目录。
+    """
+
     def todo(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
+        # context.session_id 是隔离的唯一依据；模型无法通过参数指定别人的 id。
         result = store.mutate(context.session_id, arguments)
         counts = result["counts"]
         return ToolResult(

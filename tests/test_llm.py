@@ -1,3 +1,5 @@
+"""LLM HTTP 客户端测试：用本地假 OpenAI 服务验证请求与错误处理。"""
+
 from __future__ import annotations
 
 import json

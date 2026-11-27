@@ -1,10 +1,35 @@
-/* global window, document, fetch, URL, Intl, AbortController */
+/* global window, document, fetch, URL, Intl */
+/*
+ * 光尘 MiniAgent 前端（原生 JS，无构建步骤）。
+ *
+ * 教学导读
+ * ========
+ * 前端只做四件事：
+ *   1. 通过 /api/* 与后端通信；
+ *   2. 把 session 消息渲染成聊天气泡 + 工具卡片；
+ *   3. 维护“当前窗口绑定哪个 session”；
+ *   4. 在等待模型时显示状态，并在完成后刷新会话/待办。
+ *
+ * 安全原则（重点）
+ * ----------------
+ * 所有用户/模型/工具内容都通过 textContent / document.createTextNode
+ * 写入 DOM，绝不使用 innerHTML 拼接动态内容，避免 XSS。简单 Markdown
+ * 也只通过 DOM 节点构造，不把字符串当 HTML 解析。
+ *
+ * 多窗口
+ * ------
+ * 当前窗口的 session 由 URL 的 ?session=<id> 决定；点“新窗口”时把当前
+ * id 放进新窗口 URL。这样两个浏览器窗口可以绑定不同 session，互不影响。
+ */
 (() => {
   "use strict";
 
+  // 极简选择器 helper：$ 取第一个，$$ 取全部。
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 
+  // 集中缓存 DOM 引用。页面加载后结构固定，重复 querySelector 没必要；
+  // 同时集中管理 id，test_web_assets.py 会检查这些 id 都存在于 HTML。
   const els = {
     sidebar: $("#sidebar"),
     sidebarScrim: $("#sidebar-scrim"),
@@ -44,6 +69,15 @@
     loading: $("#loading-state"),
   };
 
+  /**
+   * 前端唯一状态源。
+   *
+   * 关键字段：
+   * - currentId：当前窗口绑定的 session id（会写入 URL）；
+   * - session：后端返回的完整会话（含 messages/memory）；
+   * - sending：请求进行中，用于禁用输入、防止重复提交；
+   * - loadToken：防止“快速切换会话时旧请求覆盖新结果”的竞态。
+   */
   const state = {
     sessions: [],
     currentId: null,
@@ -74,6 +108,10 @@
     "Agent 正在生成回答",
   ];
 
+  // ==========================================================================
+  // HTTP 通信
+  // ==========================================================================
+
   class ApiError extends Error {
     constructor(message, code) {
       super(message);
@@ -82,6 +120,15 @@
     }
   }
 
+  /**
+   * 统一 fetch 封装：
+   * - 自动把 object body 序列化成 JSON；
+   * - 网络错误转成可展示的 ApiError；
+   * - HTTP 非 2xx 时读取后端 {error:{code,message}} 并抛出。
+   *
+   * 注意：业务失败（run.ok=false）仍可能返回 HTTP 200，本函数不抛错；
+   * 由 sendMessage 根据 data.run.ok 决定是否提示。
+   */
   async function api(path, options = {}) {
     const init = { method: "GET", credentials: "same-origin", ...options };
     if (init.body && typeof init.body !== "string") {
@@ -110,6 +157,12 @@
     return data || {};
   }
 
+  /**
+   * 创建 DOM 节点的安全 helper。
+   *
+   * 第三个参数使用 textContent 而不是 innerHTML：即使传入
+   * "<img src=x onerror=...>"，也只会显示为文字，不会执行。
+   */
   function el(tag, className, text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -121,6 +174,7 @@
     while (node.firstChild) node.removeChild(node.firstChild);
   }
 
+  // 短暂提示条；variant="error" 时变红。
   function showToast(message, variant = "normal") {
     window.clearTimeout(state.toastTimer);
     els.toast.textContent = message;
@@ -222,6 +276,10 @@
 
   // ---------------------------------------------------------------- sessions
 
+  // ==========================================================================
+  // 会话列表 / 会话切换
+  // ==========================================================================
+
   async function refreshSessions() {
     const data = await api("/api/sessions");
     state.sessions = data.sessions || [];
@@ -262,6 +320,12 @@
     });
   }
 
+  /**
+   * 切换到指定 session 并加载完整历史。
+   *
+   * loadToken 是竞态保护：用户快速点 A、B 两个会话时，A 的响应可能
+   * 晚于 B 到达。只接受“最后一次请求”的结果，避免界面显示错会话。
+   */
   async function selectSession(id) {
     if (!id) return;
     const token = ++state.loadToken;
@@ -426,6 +490,19 @@
     return gap < 140;
   }
 
+  // ==========================================================================
+  // 消息渲染
+  // ==========================================================================
+
+  /**
+   * 重绘整个对话区。
+   *
+   * 采用“全量重绘”而不是增量 diff：会话长度有限，逻辑更简单，也避免
+   * 增量更新状态不一致。scroll/stick 用来判断是否应该自动滚到底部。
+   *
+   * 渲染时把 assistant 的 tool_call 与紧随其后的 tool 结果配对成一张
+   * 工具卡片；这样用户不会看到两个割裂的气泡。
+   */
   function renderConversation({ scroll = false } = {}) {
     const stick = scroll || isNearBottom();
     clear(els.conversation);
@@ -510,6 +587,11 @@
     return wrapper;
   }
 
+  /**
+   * 把一次工具调用渲染成可追溯卡片：
+   * 头部显示工具名/状态/耗时，正文显示参数摘要，详情里放完整返回 JSON。
+   * 失败时自动展开返回内容，成功时默认折叠，避免聊天区过长。
+   */
   function buildToolCard(callMessage, resultMessage) {
     const call = callMessage.tool_call || {};
     const name = call.name || "tool";
@@ -573,6 +655,16 @@
 
   // ---------------------------------------------------------------- markdown
 
+  // ==========================================================================
+  // 极简安全 Markdown 渲染
+  // ==========================================================================
+
+  /**
+   * 处理行内语法：**加粗**、`code`、[文字](https://链接)。
+   *
+   * 不使用 innerHTML，也不允许 javascript: 等协议；只有 http(s) 链接
+   * 会被创建成 <a>。其余文本一律 createTextNode。
+   */
   function appendInline(parent, text) {
     const pattern = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^\s)]+\))/g;
     let lastIndex = 0;
@@ -605,6 +697,10 @@
     }
   }
 
+  /**
+   * 一个够用就好的 Markdown 子集：标题、列表、引用、代码块、分隔线、
+   * 段落。没有表格/图片/HTML 嵌套，减少攻击面和实现复杂度。
+   */
   function renderMarkdown(text) {
     const article = el("article", "answer");
     const lines = String(text).replace(/\r\n/g, "\n").split("\n");
@@ -723,6 +819,10 @@
     });
   }
 
+  // ==========================================================================
+  // 待办侧栏
+  // ==========================================================================
+
   async function refreshTodos() {
     if (!state.currentId) return;
     try {
@@ -735,9 +835,12 @@
     }
   }
 
-  // --------------------------------------------------------------- sending
+  // ==========================================================================
+  // 发送消息（前端最重要的流程）
+  // ==========================================================================
 
   function startRunStatus() {
+    // 不是真实进度，只是让用户知道 Agent 还在循环；轮播文案。
     window.clearInterval(state.statusTimer);
     state.statusIndex = 0;
     els.runStatus.hidden = false;
@@ -762,6 +865,17 @@
     els.input.style.height = `${Math.min(els.input.scrollHeight, 172)}px`;
   }
 
+  /**
+   * 发送一条消息并等待完整一轮结果。
+   *
+   * 为什么不使用流式？
+   * 当前后端返回“整轮完成后的结果”，前端先做乐观 UI：
+   * 1. 本地立即插入用户消息，给人一种即时反馈；
+   * 2. 显示“思考中”状态；
+   * 3. 后端返回后用权威 session 覆盖本地临时消息。
+   *
+   * 失败时会重新拉取当前 session，避免本地乐观消息与后端不一致。
+   */
   async function sendMessage(rawText) {
     const text = String(rawText || "").trim();
     if (!text || state.sending || !state.currentId) return;
@@ -769,8 +883,12 @@
       showToast("消息不能超过 8000 字符。", "error");
       return;
     }
+
     state.sending = true;
     state.lastContext = null;
+
+    // 乐观更新：先复制历史，再追加一条本地 user 消息。
+    // 后端返回后会整体替换 state.session，这条本地消息会被真实消息取代。
     const previousMessages = state.session && Array.isArray(state.session.messages)
       ? state.session.messages.slice()
       : [];
@@ -800,12 +918,16 @@
         method: "POST",
         body: { text },
       });
+      // 后端返回的是权威状态：完整消息、待办、上下文统计。
       if (data.session) {
         state.session = data.session;
         state.todos = data.todos || state.todos;
         state.lastContext = data.run && data.run.context ? data.run.context : null;
         renderAll();
       }
+
+      // HTTP 200 也可能是“业务失败”（模型 401/达到最大步数等），
+      // 这时错误已作为 assistant kind=error 持久化，只需额外 toast。
       if (data.run && !data.run.ok) {
         const message = data.run.error ? data.run.error.message : "本次执行未完成";
         showToast(message, "error");
@@ -819,15 +941,17 @@
     } finally {
       state.sending = false;
       stopRunStatus();
-      // The in-flight typing card is rendered based on state.sending; render
-      // once more after clearing the flag so it cannot outlive the response.
+      // “正在执行”卡片依赖 state.sending 渲染；清空标志后再重绘一次，
+      // 否则卡片会残留到下一轮。
       renderConversation({ scroll: true });
       updateComposer();
       els.input.focus();
     }
   }
 
-  // ------------------------------------------------------------------ layout
+  // ==========================================================================
+  // 响应式布局 / 事件绑定 / 启动
+  // ==========================================================================
 
   function openSidebar() {
     closeTodos();
@@ -851,6 +975,10 @@
     els.todoScrim.hidden = true;
   }
 
+  /**
+   * 所有按钮/快捷键只在这里绑定，避免 HTML 内联 onclick。
+   * 内联事件处理器会被 CSP 拦截，也不利于维护。
+   */
   function bindEvents() {
     els.newSession.addEventListener("click", () => void createSession());
     els.menuToggle.addEventListener("click", openSidebar);
@@ -869,6 +997,7 @@
     });
     els.input.addEventListener("input", updateComposer);
     els.input.addEventListener("keydown", (event) => {
+      // !event.isComposing 很重要：中文输入法选词时按 Enter 不应发送。
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
         if (!els.send.disabled) void sendMessage(els.input.value);
@@ -891,6 +1020,15 @@
     window.addEventListener("beforeunload", stopRunStatus);
   }
 
+  /**
+   * 启动流程：
+   * 1. 绑定事件、初始化输入框；
+   * 2. 并行加载 health 和会话列表；
+   * 3. 优先恢复 URL 中的 ?session=，否则打开最近会话；
+   * 4. 完全没有会话时新建一个。
+   *
+   * “新窗口”按钮通过 URL 把 session id 带到新窗口，实现窗口级绑定。
+   */
   async function init() {
     bindEvents();
     updateComposer();

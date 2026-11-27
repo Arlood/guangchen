@@ -1,4 +1,15 @@
 <!doctype html>
+<!--
+  光尘 MiniAgent 页面骨架（无前端框架、无构建步骤）。
+
+  结构：
+    aside.sidebar      左侧会话列表 / 模型状态
+    main.workspace     对话区 + 输入框
+    aside.todo-rail    当前会话待办
+    template#empty-template  空会话时的引导内容
+
+  所有动态内容由 app.js 通过 DOM API 渲染；这里只保留静态结构与文案。
+-->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">

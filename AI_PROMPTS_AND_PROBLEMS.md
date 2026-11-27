@@ -109,7 +109,23 @@ string、integer、number、boolean、array、required、enum、min/max、additi
 
 **采用结果**：`agent/web/` 三件套；动态内容全部走 DOM API；工具卡片可展开；CSS 使用纸张/森林绿/陶土色；在 1180px 以下待办变为可打开的侧边覆盖层。
 
-### Prompt 7：安全审查
+### Prompt 7：教学版代码注释
+
+```text
+请在不改变任何行为的前提下，把这个 Agent 项目改造成适合初学者阅读的
+教学代码：
+1. 核心 Python 文件加入中文注释，解释“为什么”而不仅是“做什么”；
+2. 重点讲清主循环、JSON 协议解析、工具注册与 Schema 校验、上下文压缩、
+   session 隔离、原子写入、HTTP 重试和前端安全；
+3. 每个文件给出阅读顺序和关键数据流；
+4. 增加一份 docs/CODE_TOUR.md，包含一次请求的完整调用链、
+   如何新增工具、测试阅读顺序、常见问题和练习；
+5. 注释不能包含真实 Key，也不能改变任何逻辑。
+```
+
+**采用结果**：Runtime / Protocol / Context / Session / Tools / LLM / Server / Web 等核心文件补充了中文教学注释；新增 [`docs/CODE_TOUR.md`](docs/CODE_TOUR.md)。全部 89 个测试仍通过。
+
+### Prompt 8：安全审查
 
 ```text
 请以攻击者视角审查这个项目：
@@ -279,3 +295,5 @@ final: 北京 ...（明确标注模拟天气） + 待办已更新：已添加待
 ## 7. 说明
 
 本项目由 AI 编程助手辅助完成需求拆解、代码草稿、测试设计与文档整理；核心 Runtime 的行为通过离线测试和手工 smoke 验证。未使用任何 Agent 框架，未在仓库中写入任何真实 API Key。
+
+后续增补的教学注释和 [`docs/CODE_TOUR.md`](docs/CODE_TOUR.md) 也遵循同一原则：只改注释/文档，不改变 Runtime 行为；修改后重新执行完整测试。

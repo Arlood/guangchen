@@ -1,3 +1,9 @@
+"""协议解析的行为文档：哪些输出应被接受，哪些必须拒绝。
+
+每个测试名都对应一条协议规则；失败时先看测试名，再看
+``agent/protocol.py`` 的对应分支。
+"""
+
 from __future__ import annotations
 
 import json

@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "guangchen-miniagent"
+version = "0.1.0"
+description = "A from-scratch, framework-free minimal LLM agent runtime with tools, sessions and memory."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "MiniAgent" }]
+dependencies = []
+
+[project.scripts]
+miniagent = "agent.cli:main"
+
+[tool.setuptools]
+packages = ["agent", "agent.tools"]
+
+[tool.setuptools.package-data]
+agent = ["web/*.html", "web/*.css", "web/*.js", "web/*.svg", "prompts/*.md"]

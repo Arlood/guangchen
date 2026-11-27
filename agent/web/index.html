@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="光尘 MiniAgent：从零实现的 Agent Runtime，支持工具调用、独立会话与上下文记忆。">
+  <title>光尘 MiniAgent</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="ambient ambient-one" aria-hidden="true"></div>
+  <div class="ambient ambient-two" aria-hidden="true"></div>
+
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar" aria-label="会话导航">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 40 40" role="img">
+            <path d="M20 4l3.9 12.1L36 20l-12.1 3.9L20 36l-3.9-12.1L4 20l12.1-3.9L20 4z"></path>
+            <circle cx="20" cy="20" r="3.1"></circle>
+          </svg>
+        </div>
+        <div class="brand-copy">
+          <strong>光尘</strong>
+          <span>MINIAGENT / 001</span>
+        </div>
+      </div>
+
+      <button class="new-session-btn" id="new-session" type="button">
+        <span class="plus" aria-hidden="true">+</span>
+        新建会话
+        <kbd>N</kbd>
+      </button>
+
+      <div class="sidebar-section-head">
+        <span>会话记录</span>
+        <span class="count-chip" id="session-count">0</span>
+      </div>
+      <nav class="session-list" id="session-list" aria-label="会话列表"></nav>
+
+      <div class="sidebar-footer">
+        <div class="model-card" id="model-card">
+          <span class="status-dot" id="model-dot"></span>
+          <div class="model-copy">
+            <span class="eyebrow">ACTIVE MODEL</span>
+            <strong id="model-name">连接中…</strong>
+          </div>
+          <span class="model-badge" id="model-badge">—</span>
+        </div>
+        <div class="sidebar-meta">
+          <span id="tool-count">工具加载中</span>
+          <span class="dot-divider">·</span>
+          <a href="/api/health" target="_blank" rel="noopener">健康检查</a>
+        </div>
+      </div>
+    </aside>
+
+    <div class="sidebar-scrim" id="sidebar-scrim" hidden></div>
+
+    <main class="workspace">
+      <header class="topbar">
+        <div class="title-group">
+          <button class="icon-btn mobile-only" id="menu-toggle" type="button" aria-label="打开会话列表">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"></path></svg>
+          </button>
+          <div class="title-copy">
+            <div class="title-line">
+              <h1 id="chat-title">新会话</h1>
+              <button class="icon-btn tiny" id="rename-session" type="button" aria-label="重命名会话" title="重命名">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l10.5-10.5a2.12 2.12 0 00-3-3L5 17v3zM13.5 6.5l3 3"></path></svg>
+              </button>
+            </div>
+            <p id="chat-meta">准备开始</p>
+          </div>
+        </div>
+        <div class="top-actions">
+          <button class="ghost-btn todos-toggle" id="toggle-todos" type="button" aria-label="打开待办面板">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"></path></svg>
+            <span>待办</span>
+          </button>
+          <button class="ghost-btn" id="open-window" type="button" title="在独立窗口中打开当前会话">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1h5"></path></svg>
+            <span>新窗口</span>
+          </button>
+          <button class="ghost-btn" id="export-session" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v3h16v-3"></path></svg>
+            <span>导出</span>
+          </button>
+          <button class="icon-btn danger-hover" id="delete-session" type="button" aria-label="删除当前会话" title="删除会话">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5"></path></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="config-banner" id="config-banner" hidden>
+        <div class="banner-mark" aria-hidden="true">!</div>
+        <div>
+          <strong id="banner-title">尚未配置模型</strong>
+          <p id="banner-text">把 .env.example 复制为 .env，填写 AGENT_LLM_API_KEY 后重启服务。页面不会读取或展示你的 Key。</p>
+        </div>
+      </div>
+
+      <section class="conversation" id="conversation" aria-live="polite" aria-label="对话内容">
+        <div class="loading-state" id="loading-state">
+          <span class="loader-orbit" aria-hidden="true"></span>
+          <p>正在载入会话…</p>
+        </div>
+      </section>
+
+      <div class="run-status" id="run-status" hidden>
+        <span class="pulse-dot" aria-hidden="true"></span>
+        <span id="run-status-text">Agent 正在思考</span>
+        <span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+      </div>
+
+      <footer class="composer-area">
+        <form class="composer" id="composer">
+          <textarea id="message-input" rows="1" maxlength="8000"
+            placeholder="问点什么，或让 Agent 使用工具…" aria-label="消息输入"></textarea>
+          <button class="send-btn" id="send-btn" type="submit" aria-label="发送消息" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-8-5 8 5 8-16-8zM4 12h9"></path></svg>
+          </button>
+        </form>
+        <div class="composer-foot">
+          <div class="hints">
+            <span><kbd>Enter</kbd> 发送</span>
+            <span><kbd>Shift</kbd> + <kbd>Enter</kbd> 换行</span>
+          </div>
+          <span class="memory-label" id="memory-label">上下文就绪</span>
+        </div>
+      </footer>
+    </main>
+
+    <aside class="todo-rail" id="todo-rail" aria-label="待办面板">
+      <div class="rail-head">
+        <div>
+          <span class="eyebrow">WORKING MEMORY</span>
+          <h2>会话待办</h2>
+        </div>
+        <div class="rail-head-actions">
+          <button class="icon-btn tiny" id="refresh-todos" type="button" aria-label="刷新待办" title="刷新">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v5h-5M4 18v-5h5M6.1 9a7 7 0 0111.2-2.2L20 11M4 13l2.7 4.2A7 7 0 0017.9 15"></path></svg>
+          </button>
+          <button class="icon-btn tiny rail-close" id="close-todos" type="button" aria-label="关闭待办面板">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="todo-stats">
+        <div class="stat">
+          <span>待完成</span>
+          <strong id="todo-pending">0</strong>
+        </div>
+        <div class="stat done">
+          <span>已完成</span>
+          <strong id="todo-done">0</strong>
+        </div>
+      </div>
+
+      <div class="todo-list" id="todo-list"></div>
+
+      <div class="rail-tip">
+        <div class="tip-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M12 3a6 6 0 00-3.5 10.9c.6.4 1 1 1.1 1.6l.1 1h4.6l.1-1c.1-.6.5-1.2 1.1-1.6A6 6 0 0012 3zM9.8 20h4.4"></path></svg>
+        </div>
+        <p>待办按会话隔离并持久化，刷新页面也不会丢失。让 Agent「记一条待办」即可添加。</p>
+      </div>
+    </aside>
+  </div>
+
+  <div class="sidebar-scrim" id="todo-scrim" hidden></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <template id="empty-template">
+    <div class="empty-state">
+      <div class="empty-orbit" aria-hidden="true">
+        <span class="orbit-ring ring-one"></span>
+        <span class="orbit-ring ring-two"></span>
+        <span class="orbit-core">光</span>
+        <span class="orbit-dot dot-one"></span>
+        <span class="orbit-dot dot-two"></span>
+      </div>
+      <p class="eyebrow">FRAMEWORK-FREE AGENT</p>
+      <h2>把问题交给一个<br>会使用工具的 Agent</h2>
+      <p class="empty-lead">它会在「思考 → 工具 → 观察 → 回答」之间自主循环。每次工具执行都可在对话中追溯。</p>
+      <div class="suggestions" id="suggestions">
+        <button type="button" data-prompt="计算 (128 + 72) / 4 等于多少？">
+          <span class="suggestion-index">01</span>
+          <span>计算 (128 + 72) / 4</span>
+          <span class="suggestion-arrow">↗</span>
+        </button>
+        <button type="button" data-prompt="帮我查一下北京今天的天气，并记一条待办：出门带伞。">
+          <span class="suggestion-index">02</span>
+          <span>查天气，并记一条待办</span>
+          <span class="suggestion-arrow">↗</span>
+        </button>
+        <button type="button" data-prompt="搜索知识库里关于 Agent Loop 和上下文记忆的文档。">
+          <span class="suggestion-index">03</span>
+          <span>搜索 Agent Loop 设计</span>
+          <span class="suggestion-arrow">↗</span>
+        </button>
+        <button type="button" data-prompt="查看当前会话的待办清单。">
+          <span class="suggestion-index">04</span>
+          <span>查看当前待办</span>
+          <span class="suggestion-arrow">↗</span>
+        </button>
+      </div>
+      <p class="empty-note">提示：点击「新窗口」可以在独立窗口中打开同一会话；不同会话之间互不影响。</p>
+    </div>
+  </template>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

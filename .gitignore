@@ -1,0 +1,35 @@
+# Secrets — never commit API keys
+.env
+.env.*
+!.env.example
+
+# Runtime data
+data/**
+!data/.gitkeep
+!data/sessions/
+!data/sessions/.gitkeep
+!data/logs/
+!data/logs/.gitkeep
+!data/todos/
+!data/todos/.gitkeep
+
+# Local test artifacts
+test_output.txt
+test_one.txt
+test_web.txt
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
